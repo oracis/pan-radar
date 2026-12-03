@@ -51,7 +51,7 @@ WEB_DIR = os.path.join(APP_DIR, "web")
 DATA_DIR = os.environ.get("PANRADAR_DATA_DIR") or os.path.join(APP_DIR, "data")
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 DB_PATH = os.path.join(DATA_DIR, "panradar.db")
-APP_VERSION = "1.4.2"
+APP_VERSION = "1.4.3"
 # 缓存命名空间：请求协议 / 过滤策略变了就改这里，避免旧缓存污染
 # v5 = 改用 res=all 取原始结果 + 入库前宽松过滤 + 并集累积
 CACHE_NS = "v5"
@@ -669,8 +669,11 @@ def relevance(item, tokens):
       - 漏掉含中文的词 -> ×0.35：中英混查时中文词才是语义主心骨，
         除非另一个中文词已精确命中（搜「马老师 Java高级工程师」时标题只写
         课程名、没写作者，这种仍算靠谱）；
-      - 漏掉纯英文词 -> ×0.85：「Vibe Coding 一人团队项目开发实战」漏掉
-        Vibe/Coding、只命中主标题的仍应保住，轻罚即可。
+      - 漏掉纯英文词 -> 分两种：已有中文词命中时 ×0.85（「Vibe Coding
+        一人团队项目开发实战」漏掉 Vibe/Coding、只命中主标题的仍应保住）；
+        命中的全是英文词时 ×0.5（v1.4.3：搜「vibe coding」时盘盘侠返回
+        一堆只命中 coding 的《Beginners Coding Course》类英文书，×0.85
+        算出 0.51 还能过 0.34 丢弃线，霸住前排）。
     """
     if not tokens:
         return 1.0
@@ -697,6 +700,8 @@ def relevance(item, tokens):
     # 按词长加权：长词信息量大。这样「Vibe Coding 一人团队项目开发实战」只命中
     # 后半段（标题写作「一人团队项目开发实战」）也能保住，不会因为漏了 Vibe/Coding 被丢
     rel = sum(v * w for v, w in zip(vals, weights)) / sum(weights)
+    # 命中的词里有没有中文词：决定漏英文词时的罚的轻重
+    matched_cjk = any(v > 0 and cc for v, (cc, _) in zip(vals, kinds))
     for v, w, (is_cjk, tl) in zip(vals, weights, kinds):
         if v > 0:
             continue
@@ -707,7 +712,12 @@ def relevance(item, tokens):
                     or tl in _GENERIC_CJK):
                 rel *= 0.35
         else:
-            rel *= 0.85
+            # 已有中文词命中 -> 轻罚 ×0.85，保护「Vibe Coding 一人团队项目开发实战」
+            # 只命中主标题的用例；
+            # 命中的全是英文词 -> 加重 ×0.5：纯靠一个英文单词蹭进来的多半是噪声
+            # （搜「vibe coding」时盘盘侠返回一堆只有 coding 的《Beginners
+            # Coding Course》类英文书，×0.85 的 0.51 还能过 0.34 的丢弃线）
+            rel *= 0.85 if matched_cjk else 0.5
     return rel
 
 
