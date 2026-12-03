@@ -1,0 +1,9 @@
+#!/bin/bash
+# PanSou 在阿里云 FC custom runtime 下的启动脚本（备用路径）。
+# 正式部署走 customRuntimeConfig.command = /bin/sh -c 'chmod +x ./pansou && exec ./pansou'，
+# 因为 Windows 打的 zip 在 FC 侧解压后常丢失可执行位。
+set -e
+cd "$(dirname "$0")"
+export PORT="${FC_SERVER_PORT:-${PORT:-9000}}"
+chmod +x ./pansou 2>/dev/null || true
+exec ./pansou

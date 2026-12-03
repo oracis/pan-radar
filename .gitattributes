@@ -1,0 +1,2 @@
+# shell 启动脚本必须保持 LF，否则在 Linux 容器里 shebang 会带 \r 直接报 not found
+deploy/**/bootstrap text eol=lf

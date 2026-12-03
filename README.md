@@ -164,30 +164,46 @@ content : '名称：马老师的Java高级工程师 就业班 描述：本课程
 并合并提取码、**取信息量最大的标题**（踩过坑：早先按「更短更干净」合并，
 把「马老师的Java高级工程师就业班」换成了别的源给的「马老师的」，课程名整个丢失）。
 
+### 两道过滤闸
+
+入库前会过两道闸，都在 `_finalize()` 里：
+
+1. **相关度闸**：`relevance() < drop_below`（默认 `0.34`，可调）直接丢弃。
+   挡的是「按作者名搜却返回无关剧集」这类纯字面巧合。
+2. **成人磁力闸**：`cloud` 是 `magnet` / `ed2k` **且**标题命中 `ADULT_WORDS`
+   或 JAV 番号（`DVAJ-738` 这种 `字母-三位数`）时丢弃，可用 `adult_magnet_filter: false` 关掉。
+
+第 2 道闸是自建源上线后才加的：插件里有一批成人资源站，标题爱堆长串描写，
+搜「前端」时「…人前端庄，人後母狗…」的「前端」是「人前／端庄」的巧合断字，
+LCS 能过 0.34，于是 24 条这种磁力挤进了结果尾部（加闸后 24 → 0，其余查询一条没掉）。
+
+两个刻意的设计：**只对磁力/电驴生效**（网盘链接的标题是资源真名，不会堆这种词，
+不能误伤）；**查询自身命中词表时整轮放行**（用户真要找这类内容，不该拦他）。
+番号规则只认三位数，`BD-1080p`、`WEB-720` 这类压制标记不会撞上。
+
 ## 数据源配置
 
 `config.json` 在首次运行时自动生成，**升级代码后会自动迁移**（你自加的源会保留）：
 
 ```json
 {
-  "config_version": 4,
+  "config_version": 6,
   "sources": [
-    { "name": "PanSou · so.252035.xyz", "type": "pansou",
-      "search_url": "https://so.252035.xyz/api/search", "enabled": true },
+    { "name": "自建 PanSou · FC 香港", "type": "pansou",
+      "search_url": "https://pansou-panradar-svc-vpbllxpbsm.cn-hongkong.fcapp.run/api/search",
+      "src": "plugin", "label": "pansou-self", "enabled": true },
+    { "name": "PanSou · so.qlf.net.cn", "type": "pansou",
+      "search_url": "https://so.qlf.net.cn/api/search", "enabled": true },
+    { "name": "盘盘侠 · panpanxia", "type": "pansou",
+      "search_url": "https://www.panpanxia.com/api/search", "enabled": true },
     { "name": "PanSou · pansou.app", "type": "pansou",
-      "search_url": "https://pansou.app/api/search", "enabled": true },
-    { "name": "混合盘搜索", "type": "disksearch_slim",
-      "search_url": "https://hunhepan.com/open/search/disk",
-      "referer": "https://hunhepan.com/search", "pages": 2, "enabled": true },
-    { "name": "Misoso 夸克搜索", "type": "disksearch",
-      "search_url": "https://www.misoso.cc/v1/search/disk",
-      "referer": "https://www.misoso.cc/search",
-      "origin": "https://www.misoso.cc", "enabled": true },
-    { "name": "自建 PanSou (Docker)", "type": "pansou",
-      "search_url": "http://127.0.0.1:8888/api/search", "enabled": false }
+      "search_url": "https://pansou.app/api/search", "enabled": false }
   ]
 }
 ```
+
+**`sources[0]` 是主源**：`_tasks()` 会让它跑全部关键词变体，其余源只跑第一条查询。
+所以顺序不能随便调 —— 主源必须是实测最全最准的那个。
 
 支持三种源类型：
 
@@ -196,6 +212,21 @@ content : '名称：马老师的Java高级工程师 就业班 描述：本课程
 | `pansou` | `GET /api/search?kw=&res=all&src=all` | PanSou 实例。内部聚合 **几十个 TG 频道 + 若干插件**，是命中的主力 |
 | `disksearch` | `POST` 完整参数体（`page/q/user/exact/format/share_time/size/type/exclude_user/adv_params`） | misoso 系 |
 | `disksearch_slim` | `POST` **只有** `{q, page, size}` | hunhepan 系。**多传任何字段都返回「参数错误」** |
+
+`pansou` 源还支持两个可选字段：
+
+- `src`：`all`（默认）/ `plugin` / `tg`。自建实例**必须**填 `plugin`，原因见下。
+- `label`：结果卡上的来源标签，不填就用 `channel`（TG 频道名）。
+
+### 为什么自建实例必须用 `src=plugin`
+
+2026 年起 Telegram 已经**忽略** `t.me/s/<channel>?q=<kw>` 的搜索参数 —— 这个 URL 仍然返回
+200，但内容是「该频道最新 20 条」，跟关键词无关。PanSou 的 `BuildSearchURL` 只负责拼参数，
+`searchChannelWithContext` 解析完也不做本地校验，于是 `src=all` 时频道阶段纯粹在灌噪声。
+
+实测搜「三体」：`src=all` 出 1774 条，其中 TG 频道 1333 条里**只有 28 条真含关键词**（2%）；
+插件 441 条则 441 条命中（100%）。所以自建源固定 `src=plugin`，
+「三体 444 条 / 前端 314 条 / agent开发 113 条，命中率 100%，冷查 5.3~5.5s」。
 
 ### 踩过的坑（省得你重踩）
 
@@ -210,18 +241,44 @@ content : '名称：马老师的Java高级工程师 就业班 描述：本课程
   360 偶尔能捞到 1 条，Bing 的链接是 base64 重定向且内容为 JS 渲染。不要走这条路。
 - 微信文章 / 知乎 / 贴吧 / 掘金 等平台页同样捞不到（需 JS 渲染或登录），已实测。
 
-### 强烈建议自建数据源
+### 自建 PanSou：现在跑在阿里云 FC 香港（即主源）
 
-公共实例的稳定性和限流不可控（同一关键词两次查询结果可能差很多，也可能某个源直接超时）。
-自建只需一条命令：
+公共实例的稳定性和限流不可控（同一关键词两次查询结果可能差很多，也可能某个源直接超时），
+所以现在自建了一份，地址就是 `config.json` 里的主源：
 
-```bash
-docker run -d --name pansou -p 8888:8888 -v pansou-cache:/app/cache \
-  ghcr.io/fish2018/pansou:latest
+```
+https://pansou-panradar-svc-vpbllxpbsm.cn-hongkong.fcapp.run/api/search
 ```
 
-然后把 `config.json` 里 `自建 PanSou (Docker)` 的 `enabled` 改成 `true`。
-主源会跑全部关键词变体，备用源只跑前几个，总量由 `max_requests` 封顶。
+选 FC 而不是 VPS 的原因：Telegram 只有境外节点能直连，而 FC 香港**按调用计费、无常驻成本**；
+一次冷查约 5.5s、命中实例缓存 0.5s，对这个查询量来说比包月 VPS 便宜得多。
+
+部署方式：Go 交叉编译成单文件二进制 → 打进 zip → FC custom runtime。
+
+```bash
+# 1) 编译（必须用 go1.25.0，见下方「sonic 兼容性」）
+cd pansou-src
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+  GOTOOLCHAIN=go1.25.0 GOSUMDB=sum.golang.google.cn \
+  go build -trimpath -ldflags="-s -w" -o ../pansou .
+
+# 2) 打包 + 部署（脚本内含频道/插件清单与全部环境变量）
+cd deploy/pansou
+python _deploy_pansou_fc.py
+```
+
+三个必须知道的约束（都踩过）：
+
+1. **`ENABLE_COMPRESSION` 必须 `false`。** FC 的 HTTP 代理会剥掉 `Content-Encoding` 头
+   但保留 gzip body，客户端按明文读会直接 `UnicodeDecodeError: 0x8b`。
+2. **不能只改 `go.mod` 里的版本号糊弄 sonic。** `bytedance/sonic` v1.14.0 用了
+   `GoMapIterator`，在 Go 1.26 下未定义 —— 要通过 `GOTOOLCHAIN=go1.25.0` 真正降工具链，
+   且 `GOSUMDB` 不能设 `off`（那样连 toolchain 都下不来），要用 `sum.golang.google.cn`。
+3. **别指望 `?q=` 能过滤 TG 频道**，见上一节，所以实例固定 `src=plugin`。
+
+本地 Docker 跑法仍然可用（`docker run -d --name pansou -p 8888:8888 -v pansou-cache:/app/cache
+ghcr.io/fish2018/pansou:latest`），`config.json` 里保留了一条停用的「本地 Docker」源，
+方便断网/调试时切换。
 
 ## 空结果自动降级（分词）
 
@@ -281,10 +338,14 @@ pan-radar/
 ├─ web/config.js        # 前端 API 地址（本地留空；部署时注入 FC 地址）
 ├─ config.json          # 数据源与参数（首次运行自动生成）
 ├─ data/panradar.db     # 缓存与搜索历史
+├─ tests/README.md      # 回归验证清单（四组历史翻车场景 + 基线数值）
 └─ deploy/              # 线上部署（OSS 静态前端 + FC 聚合层，见 deploy/fc/README.md）
    ├─ _deploy_fc.py         # 用 OpenAPI SDK 建/更新 FC 服务、函数、HTTP 触发器
    ├─ _deploy_oss.py        # 建桶、开静态托管、上传 web/ 并注入 API 地址
    ├─ fc/_build_fc_code.py  # 打 code.zip（含 bootstrap）
+   ├─ pansou/               # 自建 PanSou 实例（FC 香港，即主数据源）
+   │  ├─ _deploy_pansou_fc.py  # 频道/插件清单 + 全部环境变量 + 打包上传
+   │  └─ bootstrap             # 本地调试用启动脚本
    └─ le/renew_cert.py      # Let's Encrypt 证书自动续期 + 推到 FC 自定义域名
 ```
 

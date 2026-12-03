@@ -51,7 +51,7 @@ WEB_DIR = os.path.join(APP_DIR, "web")
 DATA_DIR = os.environ.get("PANRADAR_DATA_DIR") or os.path.join(APP_DIR, "data")
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 DB_PATH = os.path.join(DATA_DIR, "panradar.db")
-APP_VERSION = "1.4.3"
+APP_VERSION = "1.5.0"
 # 缓存命名空间：请求协议 / 过滤策略变了就改这里，避免旧缓存污染
 # v5 = 改用 res=all 取原始结果 + 入库前宽松过滤 + 并集累积
 CACHE_NS = "v5"
@@ -103,10 +103,68 @@ def _norm_cloud(raw):
 # 相关度阈值：>= 此值才算「真命中」，用于判断是否触发分词降级
 RELEVANT_SCORE = 55.0
 
+# --------------------------------------------------------------------------- #
+# 成人磁力过滤词表
+# --------------------------------------------------------------------------- #
+# 为什么需要它：自建 PanSou 的插件里有一批成人资源站，它们的标题爱堆长串
+# 描写。搜「前端」时，"…人前端庄，人後母狗…" 里的「前端」是「人前/端庄」的
+# 巧合断字，LCS 相关度能过 0.34，于是 24 条这种磁力挤进了结果尾部。
+#
+# 只对 magnet / ed2k 生效（网盘链接的标题是资源真名，不会堆这种词），
+# 且查询自身命中词表时整体放行 —— 用户真要找这类内容，不该拦他。
+ADULT_WORDS = (
+    # 中文
+    "人妻", "巨乳", "爆乳", "美乳", "母狗", "炮架", "炮友", "骚货", "骚穴",
+    "淫荡", "淫乱", "淫秽", "淫水", "淫妻", "淫娃", "无码", "有码", "中出",
+    "内射", "口交", "肛交", "兽交", "群交", "潮吹", "抽插", "插穴", "肉棒",
+    "肉穴", "淫穴", "嫩穴", "骚逼", "屄", "屌", "撸管", "自慰", "露出调教",
+    "调教", "萝莉", "幼齿", "女优", "男优", "三级片", "情色", "色情", "成人片",
+    "成人影片", "成人视频", "AV片", "麻豆传媒", "天美传媒", "果冻传媒",
+    "星空传媒", "皇家华人", "蜜桃传媒", "精东影业", "swag", "探花", "约炮",
+    "一夜情", "楼凤", "卖淫", "嫖娼", "找小姐", "大保健", "全套服务",
+    "裸体", "全裸", "脱衣舞", "丝袜诱惑", "制服诱惑", "痴女", "熟女",
+    # 繁体（自建源的成人站大量用繁体，简体词表会漏）
+    "做愛", "性愛", "龜頭", "勃起", "射精", "陰莖", "無碼", "有碼", "癡女",
+    "騷貨", "肉穴",
+    # 英文 / 站点
+    "porn", "pornhub", "xvideos", "xhamster", "hentai", "javbus",
+    "javlibrary", "javdb", "onlyfans", "fansly", "brazzers", "nsfw",
+    "adult video",
+)
+_ADULT_RE = re.compile("|".join(re.escape(w) for w in ADULT_WORDS), re.I)
+
+# JAV 番号（DVAJ-738 / CAWD-321 / MEYD-621 …）。成人磁力标题几乎必带，
+# 而正常影视资源用 BD-1080 / WEB-720 这类「4 位数字」的压制标记，不会撞上
+# （只认 3 位数字），再把少数几个易混前缀列进白名单兜底。
+_JAV_CODE_RE = re.compile(r"(?<![A-Z0-9])([A-Z]{2,5})-(\d{3})(?![\dA-Z])")
+_JAV_STOP = {"BD", "WEB", "HD", "FHD", "UHD", "HDR", "CD", "TV", "DVD",
+             "ISO", "MP", "AVC", "HEVC", "X", "V", "SP", "EP", "VOL"}
+
+
+def _has_jav_code(text):
+    if not text:
+        return False
+    for m in _JAV_CODE_RE.finditer(text.upper()):
+        if m.group(1) not in _JAV_STOP:
+            return True
+    return False
+
+
+def is_adult_text(*texts):
+    """标题/正文里是否出现成人标记词或 JAV 番号。"""
+    for t in texts:
+        if not t:
+            continue
+        if _ADULT_RE.search(t) or _has_jav_code(t):
+            return True
+    return False
+
+
 DEFAULT_CONFIG = {
-    # v5：2026-11-13 全网复测后重排数据源。注意 sources[0] 是主源，_tasks() 会
-    # 让它跑全部查询、其余源只跑 1 条，所以主源必须是实测最快最全的那个。
-    "config_version": 5,
+    # v6：2026-12-03 自建 PanSou（阿里云 FC 香港）上线并升为主源。
+    # 注意 sources[0] 是主源，_tasks() 会让它跑全部查询、其余源只跑 1 条，
+    # 所以主源必须是实测最全最准的那个。
+    "config_version": 6,
     "port": 8931,
     "cache_ttl": 1800,
     "request_timeout": 10,
@@ -116,12 +174,22 @@ DEFAULT_CONFIG = {
     "auto_degrade": True,
     # 相关度低于此值直接丢弃（LCS 占查询串的比例）。噪声源单字模糊匹配通常 < 0.35
     "drop_below": 0.34,
+    # 挡掉成人磁力（只作用于 magnet/ed2k，查询自身是成人词时自动放行）。
+    # 见 ADULT_WORDS 的注释：搜「前端」会被「人前端庄」这类长标题蹭到。
+    "adult_magnet_filter": True,
     # 新鲜度加分上限。网盘链接存活期短，近期资源更可能还活着。
     # 45 高于 cloud_bonus(≤18) 但低于标题精确命中(55~80)，只影响同量级之间的先后。
     "freshness_weight": 45,
     "cloud_priority": ["quark", "baidu", "aliyun", "uc", "xunlei", "tianyi",
                        "mobile", "115", "123", "pikpak", "guangya"],
     "sources": [
+        # 主源：自建 PanSou，跑在阿里云 FC 香港（71 插件）。src=plugin 是必须的，
+        # 原因见 _query_pansou 的注释（Telegram 已忽略 ?q=，频道阶段全是噪声）。
+        # 实测 2026-12-03：三体 444 条 / 前端 314 条 / agent开发 113 条，命中率 100%，
+        # 冷查 5.3~5.5s、命中缓存 0.5s。
+        {"name": "自建 PanSou · FC 香港", "type": "pansou",
+         "search_url": "https://pansou-panradar-svc-vpbllxpbsm.cn-hongkong.fcapp.run/api/search",
+         "src": "plugin", "label": "pansou-self", "enabled": True},
         {"name": "PanSou · so.qlf.net.cn", "type": "pansou",
          "search_url": "https://so.qlf.net.cn/api/search", "enabled": True},
         {"name": "盘盘侠 · panpanxia", "type": "pansou",
@@ -139,7 +207,7 @@ DEFAULT_CONFIG = {
          "search_url": "https://www.misoso.cc/v1/search/disk",
          "referer": "https://www.misoso.cc/search",
          "origin": "https://www.misoso.cc", "enabled": False},
-        {"name": "自建 PanSou (Docker)", "type": "pansou",
+        {"name": "自建 PanSou (本地 Docker，已迁 FC)", "type": "pansou",
          "search_url": "http://127.0.0.1:8888/api/search", "enabled": False},
     ],
 }
@@ -360,9 +428,15 @@ def _query_pansou(source, query, timeout, budget=None):
     （3048 个链接），而 res=merge 只合并出 2 条 —— 会丢掉 97% 的结果，
     这是「明明有资源却搜不到」的首要原因。必须取原始 results[]，
     每条自带 links[]，再在本地按相关度过滤。
+
+    src 可由数据源配置覆盖（src=plugin / tg / all）。自建实例必须用 plugin：
+    2026 年起 Telegram 已忽略 t.me/s/<channel>?q= 的搜索参数，PanSou 又是
+    直接解析返回页、不做本地校验，导致 src=all 时每个频道都把「最新 20 条」
+    原样吐出来 —— 实测「三体」1333 条频道结果里只有 28 条真含关键词。
     """
+    src_mode = source.get("src") or "all"
     url = source["search_url"] + "?" + urllib.parse.urlencode(
-        {"kw": query, "res": "all", "src": "all"}, encoding="utf-8")
+        {"kw": query, "res": "all", "src": src_mode}, encoding="utf-8")
     j = http_json(url, timeout=timeout, budget=budget)
     if j.get("code") not in (0, None) and not j.get("data"):
         raise RuntimeError(j.get("message") or "源返回异常")
@@ -393,7 +467,8 @@ def _query_pansou(source, query, timeout, budget=None):
                     "title": title,
                     "content": content[:300],
                     "dt": r.get("datetime") or "",
-                    "source": channel or "tg",
+                    "source": channel or source.get("label")
+                              or ("plugin" if src_mode != "all" else "tg"),
                     "images": r.get("images") or [],
                 })
 
@@ -1262,11 +1337,20 @@ class Engine:
                     prev["size"] = it["size"]
 
         drop_below = float(self.cfg.get("drop_below", 0.34))
+        adult_filter = bool(self.cfg.get("adult_magnet_filter", True))
+        # 用户搜的本身就是成人内容 -> 整轮放行，别自作聪明
+        query_is_adult = is_adult_text(*list(tokens or []), *list(query_list or []))
+        adult_dropped = 0
         items = []
         for k, it in merged.items():
             rel = relevance(it, tokens)
             if rel < drop_below:
                 continue        # 纯字面巧合的模糊匹配（如搜作者名却返回无关剧集）
+            if (adult_filter and not query_is_adult
+                    and it.get("cloud") in ("magnet", "ed2k")
+                    and is_adult_text(it.get("title"), it.get("content"))):
+                adult_dropped += 1
+                continue
             it["id"] = hashlib.md5(k.encode("utf-8")).hexdigest()[:12]
             it["cloud_label"] = CLOUDS[it["cloud"]]["label"]
             it["rel"] = round(rel, 2)
@@ -1279,6 +1363,8 @@ class Engine:
             items.append(it)
 
         relevant = sum(1 for i in items if not i["low"])
+        if adult_dropped:
+            print("[finalize] 挡掉成人磁力 %d 条（本次查询非成人向）" % adult_dropped)
 
         if clouds:
             wanted = {c for c in clouds if c}

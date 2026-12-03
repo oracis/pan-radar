@@ -1,5 +1,5 @@
 {
-  "config_version": 5,
+  "config_version": 6,
   "port": 8931,
   "cache_ttl": 1800,
   "request_timeout": 10,
@@ -8,6 +8,7 @@
   "max_requests": 16,
   "auto_degrade": true,
   "drop_below": 0.34,
+  "adult_magnet_filter": true,
   "freshness_weight": 45,
   "cloud_priority": [
     "quark",
@@ -24,11 +25,20 @@
   ],
   "sources": [
     {
+      "name": "自建 PanSou · FC 香港",
+      "type": "pansou",
+      "search_url": "https://pansou-panradar-svc-vpbllxpbsm.cn-hongkong.fcapp.run/api/search",
+      "src": "plugin",
+      "label": "pansou-self",
+      "enabled": true,
+      "note": "2026-12-03 上线，71 插件，src 必须为 plugin（TG 已忽略 ?q=）；冷查 5.5s / 缓存 0.5s，命中率 100%，主源"
+    },
+    {
       "name": "PanSou · so.qlf.net.cn",
       "type": "pansou",
       "search_url": "https://so.qlf.net.cn/api/search",
       "enabled": true,
-      "note": "2026-11-13 实测可用：87 插件 / 127 TG 频道，0.3s 返回，主源"
+      "note": "2026-11-13 实测可用：87 插件 / 127 TG 频道，0.3s 返回，次源"
     },
     {
       "name": "盘盘侠 · panpanxia",
@@ -70,7 +80,7 @@
       "note": "停用：域名 DNS 解析失败"
     },
     {
-      "name": "自建 PanSou (Docker)",
+      "name": "自建 PanSou (本地 Docker，已迁 FC)",
       "type": "pansou",
       "search_url": "http://127.0.0.1:8888/api/search",
       "enabled": false

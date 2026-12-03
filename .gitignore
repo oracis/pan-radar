@@ -26,3 +26,8 @@ config.local.json
 
 # 部署构建产物（用 deploy/fc/_build_fc_code.py 重新生成）
 deploy/fc/code.zip
+# 自建 PanSou 的构建产物（用 deploy/pansou/_deploy_pansou_fc.py 重新交叉编译）
+deploy/pansou/pansou_code.zip
+
+# 分析用的临时抓包样本（体积大，且只是当时的数据快照）
+tests/fixtures/*.html
