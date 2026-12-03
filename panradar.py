@@ -51,7 +51,7 @@ WEB_DIR = os.path.join(APP_DIR, "web")
 DATA_DIR = os.environ.get("PANRADAR_DATA_DIR") or os.path.join(APP_DIR, "data")
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 DB_PATH = os.path.join(DATA_DIR, "panradar.db")
-APP_VERSION = "1.5.0"
+APP_VERSION = "1.5.1"
 # 缓存命名空间：请求协议 / 过滤策略变了就改这里，避免旧缓存污染
 # v5 = 改用 res=all 取原始结果 + 入库前宽松过滤 + 并集累积
 CACHE_NS = "v5"
@@ -1359,7 +1359,11 @@ class Engine:
             it["tags"] = _extract_tags(it)
             age = _age_days(it.get("dt"))
             it["age_days"] = None if age is None else round(age, 1)
-            it["dt_display"] = (it["dt"][:10] if it.get("dt") else "")
+            # 上游会给 Go 的 time.Time 零值（0001-01-01T00:00:00Z）当「无时间」，
+            # 直接截前 10 位会把这个假日期显示到卡片上。解析不出可信年份就整条清掉，
+            # 让界面走「日期未知」分支（前端已有该文案）。
+            it["dt_display"] = (it["dt"][:10]
+                                if it.get("dt") and age is not None else "")
             items.append(it)
 
         relevant = sum(1 for i in items if not i["low"])
