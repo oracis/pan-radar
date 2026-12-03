@@ -132,6 +132,9 @@
   .ctitle{font-size:14px;font-weight:600;line-height:1.45;word-break:break-word}
   .cmeta{margin-top:6px;font-size:11.5px;color:var(--muted);display:flex;gap:10px;
     flex-wrap:wrap;align-items:center}
+  .hitnote{margin-top:6px;font-size:11.5px;color:var(--muted);line-height:1.6;
+    word-break:break-all;background:var(--panel-2);border-radius:6px;padding:4px 8px}
+  .hitnote mark{background:none;color:var(--accent-2);font-weight:600;padding:0}
   .crows{margin-top:10px;border-top:1px solid var(--line);padding-top:2px}
   .crow{display:flex;gap:10px;align-items:center;padding:7px 0;flex-wrap:wrap;
     border-bottom:1px dashed color-mix(in srgb,var(--line) 70%,transparent)}
@@ -576,6 +579,39 @@ function attrPayload(s){
   return esc(s).replace(/\n/g, '&#10;');
 }
 
+/* 为什么这条结果「匹配 100%」？—— 标题没带关键词时，命中往往发生在
+   content（文件清单 / 频道帖正文）里：搜「vibe coding」出的
+   「2026Python大模型Agent开发」，其实是文件清单里有
+   VibeCoding认知与方法论.mp4。把命中片段抠出来亮给用户，别让人一头雾水。
+   标题已含全部关键词的就不画蛇添足。 */
+function hitNote(items, title){
+  const q = (state.lastQuery && state.lastQuery.main || '').toLowerCase();
+  const toks = q.split(/\s+/).filter(t => t.length >= 2)
+    .filter(t => !(title || '').toLowerCase().includes(t));
+  if (!toks.length) return '';
+  for (const it of items){
+    const hay = it.content || '';
+    if (!hay) continue;
+    const lower = hay.toLowerCase();
+    const frags = [];
+    let lastI = -99;
+    for (const t of toks){
+      const i = lower.indexOf(t);
+      if (i < 0 || i - lastI < 30) continue;  // 两词命中同一处（如 VibeCoding）只留一个片段
+      lastI = i;
+      const s = Math.max(0, i - 20), e = Math.min(hay.length, i + t.length + 20);
+      frags.push((s > 0 ? '…' : '') + esc(hay.slice(s, i).replace(/\s+/g, ' '))
+        + '<mark>' + esc(hay.slice(i, i + t.length)) + '</mark>'
+        + esc(hay.slice(i + t.length, e).replace(/\s+/g, ' '))
+        + (e < hay.length ? '…' : ''));
+    }
+    if (frags.length)
+      return '<div class="hitnote">命中于内容 / 文件清单：'
+        + frags.slice(0, 2).join('　') + '</div>';
+  }
+  return '';
+}
+
 /* 一份资源一块，块内列出各个网盘的分享入口 */
 function clusterCard(c){
   const its = c.items || [];
@@ -604,6 +640,7 @@ function clusterCard(c){
     `<span style="color:${(c.cloud_colors || [])[i] || 'var(--muted)'}">${esc(l)}</span>`
   ).join(' / ');
   const rel = (c.rel != null) ? `匹配 ${Math.round(c.rel * 100)}%` : '';
+  const note = hitNote(its, c.title);
   const allText = its.map(it =>
     `${it.cloud_label}\t${it.url}${it.pwd ? ' 提取码:' + it.pwd : ''}`).join('\n');
 
@@ -616,6 +653,7 @@ function clusterCard(c){
             <span>${its.length} 个分享 · ${cloudList}</span>
             ${rel ? `<span>${rel}</span>` : ''}
           </div>
+          ${note}
         </div>
         <button class="btn" data-copy="${attrPayload(allText)}"
           title="复制本组全部网盘链接与提取码">复制本组全部</button>
@@ -644,6 +682,7 @@ function card(it, color){
     ? `<img class="thumb" src="${esc(it.images[0])}" referrerpolicy="no-referrer"
          onerror="this.style.display='none'">` : '';
   const payload = it.pwd ? `${it.url} 提取码:${it.pwd}` : it.url;
+  const note = hitNote([it], it.title);
   return `<div class="card">${img}<div class="cbody">
       ${tagHtml(it.tags)}
       <div class="title" title="${esc(it.title || '')}">${esc(it.title || '(无标题)')}</div>
@@ -656,6 +695,7 @@ function card(it, color){
         ${it.low ? '<span style="opacity:.6">低相关</span>' : ''}
         ${it.source ? `<span>${esc(it.source.replace('plugin:',''))}</span>` : ''}
       </div>
+      ${note}
       <div class="link">${esc(it.url)}</div>
     </div>
     <div class="acts">
