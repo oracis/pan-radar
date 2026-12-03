@@ -51,7 +51,7 @@ WEB_DIR = os.path.join(APP_DIR, "web")
 DATA_DIR = os.environ.get("PANRADAR_DATA_DIR") or os.path.join(APP_DIR, "data")
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 DB_PATH = os.path.join(DATA_DIR, "panradar.db")
-APP_VERSION = "1.4.1"
+APP_VERSION = "1.4.2"
 # 缓存命名空间：请求协议 / 过滤策略变了就改这里，避免旧缓存污染
 # v5 = 改用 res=all 取原始结果 + 入库前宽松过滤 + 并集累积
 CACHE_NS = "v5"
@@ -647,6 +647,12 @@ def _lcs_len(a, b):
     return best
 
 
+# 纯格式限定词：漏掉它们不算「没搜到想要的」。搜「Python 教程」返回标题写作
+# 「Python入门课程」的同义改写太常见，不该硬罚；但「开发」这类语义主心骨绝不在表内。
+_GENERIC_CJK = {"教程", "课程", "全集", "合集", "资料", "课件", "笔记", "视频",
+                "网盘", "资源", "下载", "高清", "完结", "电子书"}
+
+
 def relevance(item, tokens):
     """0~1：查询 token 与「标题+文件列表」的最长公共子串占 token 的比例，取最大。
 
@@ -654,13 +660,24 @@ def relevance(item, tokens):
     （搜「风间影月」返回《人间风月录》），而最长公共子串能区分：
       「风间影月」vs「慕课网Java高级工程师(风间影月)」-> 4/4 = 1.00  ✓
       「风间影月」vs「擦边短剧：人间风月录」        -> 1/4 = 0.25  ✗
+
+    v1.4.2 缺词惩罚：多词查询只做词长加权平均有个漏洞 —— 单个长英文词全中
+    就能撑起整体相关度。实测搜「agent 开发」，盘盘侠返回 30 本英文小说
+    （《Rebel Agent》《The Secret Agent》…）：只有 agent 命中、开发一字不沾，
+    加权平均却有 5/7=0.71，不但越过 drop_below(0.34) 没被丢，还超过 0.6
+    被算成「相关」结果，把百度网盘分组整个霸住。所以对没命中的 token 按词性折减：
+      - 漏掉含中文的词 -> ×0.35：中英混查时中文词才是语义主心骨，
+        除非另一个中文词已精确命中（搜「马老师 Java高级工程师」时标题只写
+        课程名、没写作者，这种仍算靠谱）；
+      - 漏掉纯英文词 -> ×0.85：「Vibe Coding 一人团队项目开发实战」漏掉
+        Vibe/Coding、只命中主标题的仍应保住，轻罚即可。
     """
     if not tokens:
         return 1.0
     hay = ((item.get("title") or "") + " " + (item.get("content") or ""))[:600].lower()
     if not hay.strip():
         return 0.0
-    vals, weights = [], []
+    vals, weights, kinds = [], [], []
     for t in tokens:
         tl = t.lower().strip()
         if len(tl) < 2:
@@ -674,11 +691,24 @@ def relevance(item, tokens):
             need = 2 if len(tl) <= 3 else 3
             vals.append(n / len(tl) if n >= need else 0.0)
         weights.append(len(tl))
+        kinds.append((bool(re.search(r"[\u4e00-\u9fff]", tl)), tl))
     if not vals:
         return 1.0
     # 按词长加权：长词信息量大。这样「Vibe Coding 一人团队项目开发实战」只命中
     # 后半段（标题写作「一人团队项目开发实战」）也能保住，不会因为漏了 Vibe/Coding 被丢
-    return sum(v * w for v, w in zip(vals, weights)) / sum(weights)
+    rel = sum(v * w for v, w in zip(vals, weights)) / sum(weights)
+    for v, w, (is_cjk, tl) in zip(vals, weights, kinds):
+        if v > 0:
+            continue
+        if is_cjk:
+            # 豁免条件：另一个含中文的 token 已精确命中标题/正文，
+            # 或漏掉的是纯格式限定词（教程/课程/全集…）
+            if not (any(vv >= 1.0 and cc for vv, (cc, _) in zip(vals, kinds))
+                    or tl in _GENERIC_CJK):
+                rel *= 0.35
+        else:
+            rel *= 0.85
+    return rel
 
 
 _EMOJI_RE = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u2190-\u21FF]")
